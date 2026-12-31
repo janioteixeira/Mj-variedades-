@@ -35,26 +35,49 @@ $('listaVendas').innerHTML=vendas.slice().reverse().map(v=>`<tr><td>${v.data}</t
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 $('busca').oninput=render;$('perfil').onchange=()=>{if(loggedUser) $('perfil').value=loggedUser.perfil;};$('formProd').onsubmit=e=>{e.preventDefault();let id=$('editId').value||crypto.randomUUID(),codigo=$('barcode').value.trim(),old=produtos.find(p=>p.codigo&&p.codigo===codigo&&p.id!==id);if(old)return alert('Esse código de barras já está cadastrado.');let p={id,codigo,nome:$('nome').value.trim(),categoria:$('categoria').value.trim(),custo:+$('custo').value,preco:+$('preco').value,qtd:+$('qtd').value,validade:$('validade').value};let i=produtos.findIndex(x=>x.id===id);if(i>=0)produtos[i]=p;else produtos.push(p);clearProd();persist();alert('Produto salvo neste aparelho.')};function clearProd(){$('formProd').reset();$('editId').value='';$('qtd').value=0;$('saveProd').textContent='Salvar produto'}$('clearProd').onclick=clearProd;window.editProd=id=>{let p=produtos.find(x=>x.id===id);if(!p)return;$('editId').value=p.id;$('barcode').value=p.codigo;$('nome').value=p.nome;$('categoria').value=p.categoria||'';$('custo').value=p.custo;$('preco').value=p.preco;$('qtd').value=p.qtd;$('validade').value=p.validade||'';$('saveProd').textContent='Atualizar produto';tab('produtos');window.scrollTo(0,0)};window.stockIn=id=>{let p=produtos.find(x=>x.id===id),n=Number(prompt('Quantidade a adicionar ao estoque de '+p.nome+':','1'));if(Number.isFinite(n)&&n>0){p.qtd+=n;persist()}};
 function sugerirVenda(){let q=$('buscaVenda').value.trim().toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');let box=$('sugestoesVenda');if(!q){box.style.display='none';box.innerHTML='';return}let hits=produtos.filter(p=>String(p.nome||'').toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').includes(q)||String(p.codigo||'').toLowerCase().includes(q)).slice(0,10);box.innerHTML=hits.map(p=>'<button type="button" data-produto="'+esc(p.id)+'" style="display:block;width:100%;text-align:left;padding:10px;border:0;border-bottom:1px solid #ddd;background:white;color:#222">'+esc(p.nome)+' — '+money(p.preco)+'</button>').join('');if(!hits.length)box.innerHTML='<div style="padding:10px">Nenhum produto encontrado no estoque.</div>';box.style.display='block'}function selecionarSugestao(id){let p=produtos.find(x=>x.id===id);if(!p)return;let c=carrinho.find(x=>x.id===p.id);if(c)c.qtd++;else carrinho.push({...p,qtd:1});$('buscaVenda').value='';$('sugestoesVenda').style.display='none';$('sugestoesVenda').innerHTML='';renderCart()};$('buscaVenda').addEventListener('input',sugerirVenda);$('sugestoesVenda').addEventListener('click',e=>{let b=e.target.closest('button[data-produto]');if(b)selecionarSugestao(b.dataset.produto)});function add(){let s=$('buscaVenda').value.trim(),norm=v=>String(v||'').toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim(),q=norm(s),p=produtos.find(x=>String(x.codigo||'').trim()===s);if(!p&&q){let nomes=produtos.map(x=>({produto:x,nome:norm(x.nome)})),exatos=nomes.filter(x=>x.nome===q),iniciais=nomes.filter(x=>x.nome.startsWith(q)||x.nome.split(/\s+/).some(w=>w.startsWith(q))),contidos=nomes.filter(x=>x.nome.includes(q)),achados=exatos.length?exatos:iniciais.length?iniciais:contidos;p=achados.length===1?achados[0].produto:null;if(!p&&achados.length>1)return alert('Encontrei mais de um produto com esse início: '+achados.slice(0,8).map(x=>x.produto.nome).join(', ')+'. Digite mais letras para identificar.')}if(!p){alert('Produto não encontrado. Confira se o produto aparece no estoque e tente novamente.');return}let c=carrinho.find(x=>x.id===p.id);if(c)c.qtd++;else carrinho.push({...p,qtd:1});$('buscaVenda').value='';renderCart()}
-let checkoutScannerControls=null;
-async function pararCameraVenda(){if(checkoutScannerControls){try{checkoutScannerControls.stop()}catch(e){}checkoutScannerControls=null}$('scannerVendaBox').classList.add('hidden');$('scanVendaStart').disabled=false}
+let checkoutScannerControls=null,checkoutCameraStream=null,checkoutBarcodeDetector=null,checkoutScanFrame=null,checkoutScanBusy=false;
+async function pararCameraVenda(){
+ if(checkoutScannerControls){try{checkoutScannerControls.stop()}catch(e){}checkoutScannerControls=null}
+ if(checkoutScanFrame){cancelAnimationFrame(checkoutScanFrame);checkoutScanFrame=null}
+ if(checkoutCameraStream){checkoutCameraStream.getTracks().forEach(t=>t.stop());checkoutCameraStream=null}
+ const video=$('videoVenda');if(video)video.srcObject=null;
+ checkoutScanBusy=false;$('scannerVendaBox').classList.add('hidden');$('scanVendaStart').disabled=false;
+}
+function adicionarCodigoLidoVenda(codigo){
+ if(!codigo||checkoutScanBusy)return;checkoutScanBusy=true;
+ const p=produtos.find(x=>String(x.codigo||'').trim()===String(codigo).trim());
+ if(!p){pararCameraVenda();$('buscaVenda').value=codigo;sugerirVenda();alert('Código '+codigo+' não cadastrado. Cadastre o produto no estoque primeiro.');return}
+ const item=carrinho.find(x=>x.id===p.id);
+ if(Number(p.qtd)<(item?.qtd||0)+1){pararCameraVenda();alert('Estoque insuficiente para '+p.nome+'.');return}
+ if(item)item.qtd++;else carrinho.push({...p,qtd:1});
+ $('buscaVenda').value='';$('sugestoesVenda').style.display='none';$('sugestoesVenda').innerHTML='';
+ pararCameraVenda();renderCart();
+}
+async function lerCodigoNativoVenda(video){
+ const formatos=['ean_13','ean_8','upc_a','upc_e','code_128','itf','qr_code'];
+ try{checkoutBarcodeDetector=new BarcodeDetector({formats})}catch(e){checkoutBarcodeDetector=new BarcodeDetector()}
+ const procurar=async()=>{
+  if(!checkoutCameraStream||!video||video.readyState<2)return;
+  try{const codigos=await checkoutBarcodeDetector.detect(video);if(codigos.length){adicionarCodigoLidoVenda(codigos[0].rawValue);return}}catch(e){}
+  if(checkoutCameraStream)checkoutScanFrame=requestAnimationFrame(procurar);
+ };
+ await video.play();procurar();
+}
 $('scanVendaStop').onclick=pararCameraVenda;
 $('scanVendaStart').onclick=async()=>{
  try{
-  if(!navigator.mediaDevices?.getUserMedia)return alert('A câmera não está disponível. Abra o sistema pelo Chrome usando o endereço HTTPS e permita o acesso à câmera.');
-  if(!window.ZXingBrowser?.BrowserMultiFormatReader)return alert('O leitor de código não carregou. Confira a internet e tente novamente.');
+  if(!navigator.mediaDevices?.getUserMedia)return alert('A câmera não está disponível. Abra o sistema pelo Chrome usando HTTPS e permita o acesso à câmera.');
   $('scannerVendaBox').classList.remove('hidden');$('scanVendaStart').disabled=true;
-  const leitor=new ZXingBrowser.BrowserMultiFormatReader();
-  checkoutScannerControls=await leitor.decodeFromVideoDevice(undefined,$('videoVenda'),(resultado,erro,controles)=>{
-   if(!resultado)return;
-   const codigo=String(resultado.getText()||'').trim();
-   const p=produtos.find(x=>String(x.codigo||'').trim()===codigo);
-   if(!p){pararCameraVenda();$('buscaVenda').value=codigo;sugerirVenda();alert('Código '+codigo+' não cadastrado. Cadastre o produto no estoque primeiro.');return}
-   const item=carrinho.find(x=>x.id===p.id);
-   if(Number(p.qtd)<(item?.qtd||0)+1){pararCameraVenda();return alert('Estoque insuficiente para '+p.nome+'.')}
-   if(item)item.qtd++;else carrinho.push({...p,qtd:1});
-   $('buscaVenda').value='';$('sugestoesVenda').style.display='none';$('sugestoesVenda').innerHTML='';
-   pararCameraVenda();renderCart();
-  });
+  if(window.ZXingBrowser?.BrowserMultiFormatReader){
+   const leitor=new ZXingBrowser.BrowserMultiFormatReader();
+   checkoutScannerControls=await leitor.decodeFromVideoDevice(undefined,$('videoVenda'),(resultado,erro)=>{
+    if(resultado)adicionarCodigoLidoVenda(String(resultado.getText()||'').trim());
+   });
+   return;
+  }
+  if(!('BarcodeDetector' in window)){await pararCameraVenda();return alert('Este navegador não oferece leitura nativa de código de barras e a biblioteca auxiliar não carregou. Atualize o Chrome ou tente novamente com internet liberada.')}
+  checkoutCameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'}}});
+  const video=$('videoVenda');video.srcObject=checkoutCameraStream;await lerCodigoNativoVenda(video);
  }catch(e){await pararCameraVenda();const msg=e.name==='NotAllowedError'?'Permissão da câmera negada. Libere a câmera nas permissões do Chrome.':e.name==='NotFoundError'?'Nenhuma câmera foi encontrada neste aparelho.':(e.message||'Erro ao iniciar a câmera.');alert('Não foi possível abrir a câmera: '+msg)}
 };
 $('addCarrinho').onclick=add;$('buscaVenda').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();add()}});function renderCart(){$('carrinho').innerHTML=carrinho.map((p,i)=>`<tr><td>${esc(p.nome)}</td><td><button onclick="qty(${i},-1)">−</button> ${p.qtd} <button onclick="qty(${i},1)">+</button></td><td>${money(p.preco)}</td><td>${money(p.preco*p.qtd)}</td><td><button class="btn small danger" onclick="removeItem(${i})">×</button></td></tr>`).join('');let sub=carrinho.reduce((a,p)=>a+p.preco*p.qtd,0),d=isManager()?Math.max(0,Math.min(Number($('desconto').value)||0,sub)):0;$('totalVenda').textContent=money(sub-d)}window.qty=(i,d)=>{let p=produtos.find(x=>x.id===carrinho[i].id);if(d>0&&p.qtd<carrinho[i].qtd+1)return alert('Estoque insuficiente.');carrinho[i].qtd+=d;if(carrinho[i].qtd<1)carrinho.splice(i,1);renderCart()};window.removeItem=i=>{carrinho.splice(i,1);renderCart()};$('desconto').oninput=renderCart;
